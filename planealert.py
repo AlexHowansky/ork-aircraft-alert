@@ -86,6 +86,8 @@ def load_config():
     if source not in SOURCES:
         sys.exit(f"DATA_SOURCE must be one of: adsbfi (adsb.fi), adsblol (adsb.lol); got {source!r}")
 
+    quiet = parse_quiet_hours(os.environ.get("QUIET_HOURS", ""))
+
     pushover = pair("PUSHOVER_TOKEN", "PUSHOVER_USER")
     vm = pair("VOICEMONKEY_TOKEN", "VOICEMONKEY_DEVICE")
     return {
@@ -96,6 +98,7 @@ def load_config():
         "max_agl_ft": num("MAX_AGL_FT", 5000.0),
         "poll_s": num("POLL_SECONDS", 15.0),
         "cooldown_s": num("COOLDOWN_MIN", 30.0) * 60,
+        "quiet": quiet,
         "source": SOURCES[source],
         "source_id": source,
         "adsblol_key": os.environ.get("ADSBLOL_API_KEY", "").strip(),
@@ -106,6 +109,50 @@ def load_config():
             "voice": os.environ.get("VOICEMONKEY_VOICE", "").strip(),
         } if vm else None,
     }
+
+
+def parse_quiet_hours(raw):
+    """"22:00-10:00" -> (1320, 600) in minutes after local midnight; "" -> None. May wrap midnight."""
+    raw = raw.strip()
+    if not raw:
+        return None
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})", raw)
+    if m:
+        sh, sm, eh, em = map(int, m.groups())
+        if sh < 24 and eh < 24 and sm < 60 and em < 60 and (sh, sm) != (eh, em):
+            return sh * 60 + sm, eh * 60 + em
+    sys.exit(f"QUIET_HOURS must look like 22:00-10:00 (local time, start-end, may cross midnight); got {raw!r}")
+
+
+def _minute_of_day(now):
+    return now.hour * 60 + now.minute + now.second / 60
+
+
+def in_quiet_hours(cfg, now):
+    if not cfg["quiet"]:
+        return False
+    start, end = cfg["quiet"]
+    t = _minute_of_day(now)
+    return start <= t < end if start < end else (t >= start or t < end)
+
+
+def seconds_until_active(cfg, now):
+    """Seconds from `now` until the quiet window ends (0 if not in quiet hours)."""
+    if not in_quiet_hours(cfg, now):
+        return 0.0
+    return ((cfg["quiet"][1] - _minute_of_day(now)) % 1440) * 60
+
+
+def active_seconds_per_day(cfg):
+    if not cfg["quiet"]:
+        return 86400
+    start, end = cfg["quiet"]
+    return 86400 - ((end - start) % 1440) * 60
+
+
+def fmt_quiet(cfg):
+    (start, end) = cfg["quiet"]
+    return f"{start // 60:02d}:{start % 60:02d}-{end // 60:02d}:{end % 60:02d}"
 
 
 def distance_bearing(lat1, lon1, lat2, lon2):
@@ -449,17 +496,31 @@ def main():
 
     if cfg["source_id"] == "adsblol":
         daily = ADSBLOL_DAILY[bool(cfg["adsblol_key"])]
-        if 86400 / cfg["poll_s"] > daily:
-            log(f"WARNING: polling every {cfg['poll_s']:.0f}s is ~{86400 / cfg['poll_s']:,.0f} requests/day, "
+        active_s = active_seconds_per_day(cfg)
+        if active_s / cfg["poll_s"] > daily:
+            hours = f" over {active_s / 3600:g} active hours (quiet {fmt_quiet(cfg)})" if cfg["quiet"] else ""
+            log(f"WARNING: polling every {cfg['poll_s']:.0f}s is ~{active_s / cfg['poll_s']:,.0f} requests/day{hours}, "
                 f"but adsb.lol allows {daily}/day {'with a free key' if cfg['adsblol_key'] else 'without a key'}. "
-                f"Set POLL_SECONDS to at least {math.ceil(86400 / daily)}, or use DATA_SOURCE=adsbfi.")
+                f"Set POLL_SECONDS to at least {math.ceil(active_s / daily)}, or use DATA_SOURCE=adsbfi.")
     log(f"Data source: {cfg['source']['name']}")
     log(f"Watching {cfg['radius_nm']} nm around {cfg['lat']}, {cfg['lon']} for aircraft "
         f"below {cfg['max_agl_ft']:.0f} ft AGL (poll every {cfg['poll_s']:.0f}s); "
         f"notifiers: {', '.join(enabled) or 'none (dry run)'}")
+    if cfg["quiet"]:
+        log(f"Quiet hours: {fmt_quiet(cfg)} local time (no polling or alerts)")
     alerted = {}
     backoff = cfg["poll_s"]
     while True:
+        wait = seconds_until_active(cfg, datetime.now())
+        if wait > 0:
+            resume = datetime.fromtimestamp(time.time() + wait)
+            log(f"Quiet hours until {resume:%H:%M}, not polling")
+            if args.once:
+                return
+            # Sleep in chunks of at most 10 minutes so DST and clock changes are picked up.
+            while (wait := seconds_until_active(cfg, datetime.now())) > 0:
+                time.sleep(min(wait + 1, 600))
+            log("Quiet hours over, resuming")
         try:
             poll_once(cfg, alerted, args.dry_run)
             backoff = cfg["poll_s"]

@@ -37,13 +37,14 @@ Set `DATA_SOURCE` in `.env`:
 | `adsblol` | 500 requests/day per IP | 173 |
 | `adsblol` + `ADSBLOL_API_KEY` (free key) | 1,000/day | 87 |
 
-Keep `POLL_SECONDS` at 15–20 with adsb.fi. A plane at 150 kt crosses a 3 nm radius in about 2½ minutes, so slower polling misses planes or catches them late. With keyless adsb.lol, polling has to be at least ~3 minutes apart, which misses many planes. The script warns at startup if your interval would go over adsb.lol's daily quota. If either service returns a rate-limit error (429), the script waits as long as the server asks before trying again.
+Keep `POLL_SECONDS` at 15–20 with adsb.fi. A plane at 150 kt crosses a 3 nm radius in about 2½ minutes, so slower polling misses planes or catches them late. With keyless adsb.lol, polling has to be at least ~3 minutes apart, which misses many planes. To work out the interval for a daily quota, use: `POLL_SECONDS ≥ active hours × 3600 ÷ daily limit`. Example: 12 quiet hours with a free adsb.lol key gives 12 × 3600 ÷ 1000 = 43.2, so use `POLL_SECONDS=45` (about 960 requests a day). The quota resets at midnight UTC, but a daily schedule spends the same active hours in any 24-hour period, so the reset time doesn't matter. The script warns at startup if your interval and quiet hours would go over adsb.lol's daily quota. If either service returns a rate-limit error (429), the script waits as long as the server asks before trying again.
 
 adsb.fi data is for personal, non-commercial use. Credit: [adsb.fi](https://adsb.fi). Alerts link to the live map of whichever source you use.
 
 ## Tuning
 - `MAX_AGL_FT` is measured above your ground (`HOME_ELEV_FT`). It uses barometric altitude, so expect a few hundred feet of error.
 - Roughly: below 3,000 ft is loud and obvious, and below 5,000 ft is easy to spot. Above 10,000 ft you'll mostly see contrails.
+- `QUIET_HOURS=22:00-10:00` (local time, may cross midnight) stops polling and alerts during those hours.
 - Near an airport, aircraft on approach will alert constantly. Shrink the radius or lower the ceiling.
 
 ## Run continuously
