@@ -1,13 +1,13 @@
-# planealert
+# aircraftalert
 
 Alerts you when a low-flying aircraft passes near you, as a Pushover notification on your phone, an Alexa announcement, or both. Live positions come from the free [adsb.fi](https://adsb.fi) open data API by default (adsb.lol is optional). This is the same kind of crowdsourced ADS-B data Flightradar24 uses. It needs only Python 3.9+ and no packages.
 
 ## Setup
-1. `cp planealert.example.env .env`, then fill in your lat/lon and ground elevation (feet).
+1. `cp aircraftalert.example.env .env`, then fill in your lat/lon and ground elevation (feet).
 2. Set up one or both notifiers (below). Each is on when its settings in `.env` are filled in.
-3. `python3 planealert.py --test`: sends a test to each enabled notifier and reports the result.
-4. `python3 planealert.py --dry-run`: shows what would trigger an alert, and what Alexa would say, without sending anything. Adjust `RADIUS_NM` / `MAX_AGL_FT`.
-5. `python3 planealert.py`: start alerting.
+3. `python3 aircraftalert.py --test`: sends a test to each enabled notifier and reports the result.
+4. `python3 aircraftalert.py --dry-run`: shows what would trigger an alert, and what Alexa would say, without sending anything. Adjust `RADIUS_NM` / `MAX_AGL_FT`.
+5. `python3 aircraftalert.py`: start alerting.
 
 ### Pushover (phone)
 On pushover.net, copy your **User Key** and create an application to get an **API Token**. Put them in `PUSHOVER_USER` / `PUSHOVER_TOKEN` and install the Pushover app on your phone.
@@ -20,7 +20,7 @@ Amazon has no official API for making an Echo speak, so this uses the Voice Monk
 2. At app.voicemonkey.io/tokens create a token and put it in `VOICEMONKEY_TOKEN`.
 3. At app.voicemonkey.io/speakers add a Speaker (e.g. `Living Room Echo`) and put its ID in `VOICEMONKEY_DEVICE`.
 4. In the Alexa app, create a Routine. **When:** Smart Home → Voice Monkey → your Speaker. **Action:** Skills → Voice Monkey. **From:** your Echo. Save it.
-5. Run `--test`. The Echo should say "Plane alert test".
+5. Run `--test`. The Echo should say "Aircraft alert test".
 
 Alexa says e.g. *"British Airways 7NY, Boeing 777, 1500 feet, 131 knots, from London to New York."* For private planes and helicopters she spells out the registration.
 
@@ -51,21 +51,21 @@ adsb.fi data is for personal, non-commercial use. Credit: [adsb.fi](https://adsb
 
 Quick option (also works in WSL):
 ```sh
-nohup python3 /path/to/planealert.py > ~/planealert.log 2>&1 &
+nohup python3 /path/to/aircraftalert.py > ~/aircraftalert.log 2>&1 &
 ```
 
-systemd user service (`~/.config/systemd/user/planealert.service`):
+systemd user service (`~/.config/systemd/user/aircraftalert.service`):
 ```ini
 [Unit]
 Description=Low-flying aircraft alerts
 After=network-online.target
 
 [Service]
-ExecStart=/usr/bin/python3 /path/to/planealert.py
+ExecStart=/usr/bin/python3 /path/to/aircraftalert.py
 Restart=always
 RestartSec=30
 
 [Install]
 WantedBy=default.target
 ```
-Then `systemctl --user enable --now planealert` and `loginctl enable-linger $USER` so it keeps running after logout.
+Then `systemctl --user enable --now aircraftalert` and `loginctl enable-linger $USER` so it keeps running after logout.

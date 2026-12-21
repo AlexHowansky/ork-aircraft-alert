@@ -37,7 +37,7 @@ ADSBLOL_DAILY = {False: 500, True: 1000}  # requests/day per IP: without / with 
 PUSHOVER_URL = "https://api.pushover.net/1/messages.json"
 VOICEMONKEY_URL = "https://api-v3.voicemonkey.io/announce"
 ADSBDB_URL = "https://api.adsbdb.com/v0/{kind}/{key}"
-USER_AGENT = "planealert/1.0"
+USER_AGENT = "aircraftalert/1.0"
 
 OK, SKIPPED, FAILED = "ok", "skipped", "failed"
 
@@ -303,7 +303,7 @@ def describe(ac, agl, dist, brg, map_url=SOURCES["adsbfi"]["map"]):
     if route_ok:
         parts.append(f"{airport_label(route.get('origin'))} > {airport_label(route.get('destination'))}")
 
-    # Speech: "British Airways 7NY, Boeing 777, 1500 feet, 131 knots, from London to New York."
+    # Speech: "Aircraft alert. British Airways 7NY, Boeing 777, 1500 feet, 131 knots, from London to New York."
     airline = (route or {}).get("airline") or {}
     prefix = airline.get("icao") or ""
     if airline.get("name") and prefix and callsign.upper().startswith(prefix.upper()) and len(callsign) > len(prefix):
@@ -323,7 +323,7 @@ def describe(ac, agl, dist, brg, map_url=SOURCES["adsbfi"]["map"]):
             return xml_escape((ap.get("municipality") or ap.get("name") or "unknown").replace("/", ", "))
         speech.append(f"from {city(route.get('origin'))} to {city(route.get('destination'))}")
 
-    return title, " | ".join(parts), map_url.format(hex=hexid), ", ".join(speech) + "."
+    return title, " | ".join(parts), map_url.format(hex=hexid), "Aircraft alert. " + ", ".join(speech) + "."
 
 
 def send_pushover(cfg, title, message, url=None):
@@ -488,8 +488,8 @@ def main():
                  "VOICEMONKEY_TOKEN + VOICEMONKEY_DEVICE (Alexa) in .env, or use --dry-run.")
 
     if args.test:
-        results = notify(cfg, "✈ planealert test", "Notifications are working.", None,
-                         "Plane alert test. Announcements are working.")
+        results = notify(cfg, "✈ aircraftalert test", "Notifications are working.", None,
+                         "Aircraft alert test. Announcements are working.")
         for name, result in results.items():
             log(f"{name}: {'test sent' if result == OK else result}")
         sys.exit(0 if all(r == OK for r in results.values()) else 1)
