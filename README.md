@@ -1,6 +1,6 @@
 # planealert
 
-Alerts you when a low-flying aircraft passes near you, as a Pushover notification on your phone, an Alexa announcement, or both. Live positions come from the free adsb.lol ADS-B API, the same kind of crowdsourced data Flightradar24 uses. It needs only Python 3.9+ and no packages.
+Alerts you when a low-flying aircraft passes near you, as a Pushover notification on your phone, an Alexa announcement, or both. Live positions come from the free [adsb.fi](https://adsb.fi) open data API by default (adsb.lol is optional). This is the same kind of crowdsourced ADS-B data Flightradar24 uses. It needs only Python 3.9+ and no packages.
 
 ## Setup
 1. `cp planealert.example.env .env`, then fill in your lat/lon and ground elevation (feet).
@@ -27,6 +27,19 @@ Alexa says e.g. *"British Airways 7NY, Boeing 777, 1500 feet, 131 knots, from Lo
 **Quota:** the free Voice Monkey plan allows 200 announcements a month (each Echo counts once per alert). Near a busy airport the defaults can use that up in a day. Tighten `RADIUS_NM` / `MAX_AGL_FT`, raise `COOLDOWN_MIN`, or use the paid Hobby plan. When the quota runs out, Alexa pauses until it resets, and Pushover keeps working.
 
 The aircraft type and route come from adsbdb.com. When a type or route is unknown, or the route doesn't match where the plane actually is, that part falls back or is left out.
+
+## Data sources and polling
+Set `DATA_SOURCE` in `.env`:
+
+| `DATA_SOURCE` | Free limit | Lowest safe `POLL_SECONDS` |
+|---|---|---|
+| `adsbfi` (default) | 1 request/second, no daily cap | 1 (15–20 recommended) |
+| `adsblol` | 500 requests/day per IP | 173 |
+| `adsblol` + `ADSBLOL_API_KEY` (free key) | 1,000/day | 87 |
+
+Keep `POLL_SECONDS` at 15–20 with adsb.fi. A plane at 150 kt crosses a 3 nm radius in about 2½ minutes, so slower polling misses planes or catches them late. With keyless adsb.lol, polling has to be at least ~3 minutes apart, which misses many planes. The script warns at startup if your interval would go over adsb.lol's daily quota. If either service returns a rate-limit error (429), the script waits as long as the server asks before trying again.
+
+adsb.fi data is for personal, non-commercial use. Credit: [adsb.fi](https://adsb.fi). Alerts link to the live map of whichever source you use.
 
 ## Tuning
 - `MAX_AGL_FT` is measured above your ground (`HOME_ELEV_FT`). It uses barometric altitude, so expect a few hundred feet of error.

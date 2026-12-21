@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Alert you when a low-flying aircraft passes nearby, by Pushover and/or Alexa.
 
-Data: adsb.lol open ADS-B API (https://api.adsb.lol), aircraft/route details from adsbdb.com.
+Data: adsb.fi open data API (https://adsb.fi; default) or adsb.lol, aircraft/route details
+from adsbdb.com.
 Notifiers: Pushover (phone) and Voice Monkey (Alexa speaks the alert); each is enabled by
 setting its env vars. Standard library only. Config comes from environment variables or a
 .env file next to this script.
@@ -20,10 +21,21 @@ from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
 
-API_URL = "https://api.adsb.lol/v2/point/{lat}/{lon}/{radius}"
+SOURCES = {
+    "adsbfi": {
+        "name": "adsb.fi",
+        "url": "https://opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/{radius}",
+        "map": "https://globe.adsb.fi/?icao={hex}",
+    },
+    "adsblol": {
+        "name": "adsb.lol",
+        "url": "https://api.adsb.lol/v2/point/{lat}/{lon}/{radius}",
+        "map": "https://globe.adsb.lol/?icao={hex}",
+    },
+}
+ADSBLOL_DAILY = {False: 500, True: 1000}  # requests/day per IP: without / with a free key
 PUSHOVER_URL = "https://api.pushover.net/1/messages.json"
 VOICEMONKEY_URL = "https://api-v3.voicemonkey.io/announce"
-MAP_URL = "https://globe.adsb.lol/?icao={hex}"
 ADSBDB_URL = "https://api.adsbdb.com/v0/{kind}/{key}"
 USER_AGENT = "planealert/1.0"
 
@@ -70,6 +82,10 @@ def load_config():
                      f"(set both {name_a} and {name_b}, or neither)")
         return None
 
+    source = os.environ.get("DATA_SOURCE", "adsbfi").strip().lower().replace(".", "") or "adsbfi"
+    if source not in SOURCES:
+        sys.exit(f"DATA_SOURCE must be one of: adsbfi (adsb.fi), adsblol (adsb.lol); got {source!r}")
+
     pushover = pair("PUSHOVER_TOKEN", "PUSHOVER_USER")
     vm = pair("VOICEMONKEY_TOKEN", "VOICEMONKEY_DEVICE")
     return {
@@ -80,6 +96,9 @@ def load_config():
         "max_agl_ft": num("MAX_AGL_FT", 5000.0),
         "poll_s": num("POLL_SECONDS", 15.0),
         "cooldown_s": num("COOLDOWN_MIN", 30.0) * 60,
+        "source": SOURCES[source],
+        "source_id": source,
+        "adsblol_key": os.environ.get("ADSBLOL_API_KEY", "").strip(),
         "pushover": {"token": pushover[0], "user": pushover[1]} if pushover else None,
         "voicemonkey": {
             "token": vm[0],
@@ -101,13 +120,37 @@ def distance_bearing(lat1, lon1, lat2, lon2):
     return dist_nm, bearing
 
 
+class RateLimited(Exception):
+    """The data source returned 429; wait `wait_s` seconds before asking again."""
+
+    def __init__(self, wait_s):
+        super().__init__(f"rate limited, retry in {wait_s:.0f}s")
+        self.wait_s = wait_s
+
+
 def fetch_aircraft(cfg):
-    # The API takes an integer radius (max 250 nm); round up and filter precisely ourselves.
+    # The APIs take an integer radius (max 250 nm); round up and filter precisely ourselves.
     radius = min(250, max(1, math.ceil(cfg["radius_nm"])))
-    url = API_URL.format(lat=cfg["lat"], lon=cfg["lon"], radius=radius)
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        data = json.load(resp)
+    src = cfg["source"]
+    url = src["url"].format(lat=cfg["lat"], lon=cfg["lon"], radius=radius)
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    if cfg["source_id"] == "adsblol" and cfg["adsblol_key"]:
+        headers["x-api-key"] = cfg["adsblol_key"]
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.load(resp)
+            remaining = resp.headers.get("x-ratelimit-remaining")
+    except urllib.error.HTTPError as e:
+        if e.code == 429:
+            try:
+                wait_s = float(e.headers.get("Retry-After", 60))
+            except (TypeError, ValueError):
+                wait_s = 60.0
+            raise RateLimited(max(wait_s, 1.0)) from e
+        raise
+    if remaining is not None and remaining.strip().isdigit() and int(remaining) < 50:
+        log(f"{src['name']}: only {remaining} requests left in the current quota window")
     return data.get("ac") or []
 
 
@@ -186,7 +229,7 @@ def spell(text):
     return f'<say-as interpret-as="characters">{xml_escape(text)}</say-as>'
 
 
-def describe(ac, agl, dist, brg):
+def describe(ac, agl, dist, brg, map_url=SOURCES["adsbfi"]["map"]):
     """Return (title, display line, map url, SSML speech) for an aircraft."""
     callsign = (ac.get("flight") or "").strip()
     reg = (ac.get("r") or "").strip()
@@ -233,7 +276,7 @@ def describe(ac, agl, dist, brg):
             return xml_escape((ap.get("municipality") or ap.get("name") or "unknown").replace("/", ", "))
         speech.append(f"from {city(route.get('origin'))} to {city(route.get('destination'))}")
 
-    return title, " | ".join(parts), MAP_URL.format(hex=hexid), ", ".join(speech) + "."
+    return title, " | ".join(parts), map_url.format(hex=hexid), ", ".join(speech) + "."
 
 
 def send_pushover(cfg, title, message, url=None):
@@ -368,7 +411,7 @@ def poll_once(cfg, alerted, dry_run):
         hexid = ac.get("hex", "")
         if hexid in alerted:
             continue
-        title, message, url, speech = describe(ac, agl, dist, brg)
+        title, message, url, speech = describe(ac, agl, dist, brg, cfg["source"]["map"])
         log(f"{'[dry-run] ' if dry_run else ''}{title} | {message}")
         if dry_run:
             log(f"    spoken: {strip_ssml(speech)}")
@@ -404,6 +447,13 @@ def main():
             log(f"{name}: {'test sent' if result == OK else result}")
         sys.exit(0 if all(r == OK for r in results.values()) else 1)
 
+    if cfg["source_id"] == "adsblol":
+        daily = ADSBLOL_DAILY[bool(cfg["adsblol_key"])]
+        if 86400 / cfg["poll_s"] > daily:
+            log(f"WARNING: polling every {cfg['poll_s']:.0f}s is ~{86400 / cfg['poll_s']:,.0f} requests/day, "
+                f"but adsb.lol allows {daily}/day {'with a free key' if cfg['adsblol_key'] else 'without a key'}. "
+                f"Set POLL_SECONDS to at least {math.ceil(86400 / daily)}, or use DATA_SOURCE=adsbfi.")
+    log(f"Data source: {cfg['source']['name']}")
     log(f"Watching {cfg['radius_nm']} nm around {cfg['lat']}, {cfg['lon']} for aircraft "
         f"below {cfg['max_agl_ft']:.0f} ft AGL (poll every {cfg['poll_s']:.0f}s); "
         f"notifiers: {', '.join(enabled) or 'none (dry run)'}")
@@ -413,6 +463,13 @@ def main():
         try:
             poll_once(cfg, alerted, args.dry_run)
             backoff = cfg["poll_s"]
+        except RateLimited as e:
+            resume = datetime.fromtimestamp(time.time() + e.wait_s)
+            log(f"Rate limited by {cfg['source']['name']}, resuming at {resume:%Y-%m-%d %H:%M}")
+            if args.once:
+                sys.exit(1)
+            time.sleep(e.wait_s)
+            continue
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as e:
             log(f"Fetch error: {e}")
             backoff = min(backoff * 2, 300)
