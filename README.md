@@ -1,15 +1,32 @@
 # planealert
 
-Sends a Pushover notification to your phone when a low-flying aircraft passes near you. Live positions come from the free adsb.lol ADS-B API, the same kind of crowdsourced data Flightradar24 uses. It needs only Python 3.9+ and no packages.
+Alerts you when a low-flying aircraft passes near you, as a Pushover notification on your phone, an Alexa announcement, or both. Live positions come from the free adsb.lol ADS-B API, the same kind of crowdsourced data Flightradar24 uses. It needs only Python 3.9+ and no packages.
 
 ## Setup
-1. On pushover.net, copy your **User Key** and create an application to get an **API Token**. Install the Pushover app on your phone.
-2. `cp planealert.example.env .env`, then fill in your lat/lon, ground elevation (feet) and the two Pushover values.
-3. `python3 planealert.py --test-push`: your phone should get a test notification.
-4. `python3 planealert.py --dry-run`: watch what would trigger an alert, and adjust `RADIUS_NM` / `MAX_AGL_FT`.
-5. `python3 planealert.py`: start sending alerts.
+1. `cp planealert.example.env .env`, then fill in your lat/lon and ground elevation (feet).
+2. Set up one or both notifiers (below). Each is on when its settings in `.env` are filled in.
+3. `python3 planealert.py --test`: sends a test to each enabled notifier and reports the result.
+4. `python3 planealert.py --dry-run`: shows what would trigger an alert, and what Alexa would say, without sending anything. Adjust `RADIUS_NM` / `MAX_AGL_FT`.
+5. `python3 planealert.py`: start alerting.
 
-Alert title: `✈ <callsign>` (registration if there is no callsign). Alert text: `<aircraft type> | <altitude> | <speed> | [<origin code>] <origin city> > [<dest code>] <dest city>`. The aircraft type and route come from adsbdb.com. When a type or route is unknown, or the route doesn't match where the plane actually is, that part falls back or is left out. Tap a notification to open the aircraft on the live map at globe.adsb.lol.
+### Pushover (phone)
+On pushover.net, copy your **User Key** and create an application to get an **API Token**. Put them in `PUSHOVER_USER` / `PUSHOVER_TOKEN` and install the Pushover app on your phone.
+
+Title: `✈ <callsign>` (registration if there is no callsign). Text: `<aircraft type> | <altitude> | <speed> | [<origin code>] <origin city> > [<dest code>] <dest city>`. Tap it to open the aircraft on the live map at globe.adsb.lol.
+
+### Alexa (Voice Monkey)
+Amazon has no official API for making an Echo speak, so this uses the Voice Monkey skill:
+1. Enable the **Voice Monkey** skill in the Alexa app (Skills) and link it to your Amazon account.
+2. At app.voicemonkey.io/tokens create a token and put it in `VOICEMONKEY_TOKEN`.
+3. At app.voicemonkey.io/speakers add a Speaker (e.g. `Living Room Echo`) and put its ID in `VOICEMONKEY_DEVICE`.
+4. In the Alexa app, create a Routine. **When:** Smart Home → Voice Monkey → your Speaker. **Action:** Skills → Voice Monkey. **From:** your Echo. Save it.
+5. Run `--test`. The Echo should say "Plane alert test".
+
+Alexa says e.g. *"British Airways 7NY, Boeing 777, 1500 feet, 131 knots, from London to New York."* For private planes and helicopters she spells out the registration.
+
+**Quota:** the free Voice Monkey plan allows 200 announcements a month (each Echo counts once per alert). Near a busy airport the defaults can use that up in a day. Tighten `RADIUS_NM` / `MAX_AGL_FT`, raise `COOLDOWN_MIN`, or use the paid Hobby plan. When the quota runs out, Alexa pauses until it resets, and Pushover keeps working.
+
+The aircraft type and route come from adsbdb.com. When a type or route is unknown, or the route doesn't match where the plane actually is, that part falls back or is left out.
 
 ## Tuning
 - `MAX_AGL_FT` is measured above your ground (`HOME_ELEV_FT`). It uses barometric altitude, so expect a few hundred feet of error.

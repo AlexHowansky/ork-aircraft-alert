@@ -1,25 +1,33 @@
 #!/usr/bin/env python3
-"""Send a Pushover alert when a low-flying aircraft passes near you.
+"""Alert you when a low-flying aircraft passes nearby, by Pushover and/or Alexa.
 
-Data: adsb.lol open ADS-B API (https://api.adsb.lol). Standard library only.
-Config comes from environment variables or a .env file next to this script.
+Data: adsb.lol open ADS-B API (https://api.adsb.lol), aircraft/route details from adsbdb.com.
+Notifiers: Pushover (phone) and Voice Monkey (Alexa speaks the alert); each is enabled by
+setting its env vars. Standard library only. Config comes from environment variables or a
+.env file next to this script.
 """
 import argparse
 import json
 import math
 import os
+import re
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 
 API_URL = "https://api.adsb.lol/v2/point/{lat}/{lon}/{radius}"
 PUSHOVER_URL = "https://api.pushover.net/1/messages.json"
+VOICEMONKEY_URL = "https://api-v3.voicemonkey.io/announce"
 MAP_URL = "https://globe.adsb.lol/?icao={hex}"
 ADSBDB_URL = "https://api.adsbdb.com/v0/{kind}/{key}"
 USER_AGENT = "planealert/1.0"
+
+OK, SKIPPED, FAILED = "ok", "skipped", "failed"
 
 
 def log(msg):
@@ -52,6 +60,18 @@ def load_config():
         except ValueError:
             sys.exit(f"Setting {name} must be a number, got {raw!r}")
 
+    def pair(name_a, name_b):
+        """Both set -> (a, b); neither -> None; only one -> exit naming the missing one."""
+        a, b = os.environ.get(name_a, "").strip(), os.environ.get(name_b, "").strip()
+        if a and b:
+            return a, b
+        if a or b:
+            sys.exit(f"{name_a if not a else name_b} must also be set "
+                     f"(set both {name_a} and {name_b}, or neither)")
+        return None
+
+    pushover = pair("PUSHOVER_TOKEN", "PUSHOVER_USER")
+    vm = pair("VOICEMONKEY_TOKEN", "VOICEMONKEY_DEVICE")
     return {
         "lat": num("HOME_LAT"),
         "lon": num("HOME_LON"),
@@ -60,8 +80,12 @@ def load_config():
         "max_agl_ft": num("MAX_AGL_FT", 5000.0),
         "poll_s": num("POLL_SECONDS", 15.0),
         "cooldown_s": num("COOLDOWN_MIN", 30.0) * 60,
-        "po_token": os.environ.get("PUSHOVER_TOKEN", ""),
-        "po_user": os.environ.get("PUSHOVER_USER", ""),
+        "pushover": {"token": pushover[0], "user": pushover[1]} if pushover else None,
+        "voicemonkey": {
+            "token": vm[0],
+            "devices": [d.strip() for d in vm[1].split(",") if d.strip()],
+            "voice": os.environ.get("VOICEMONKEY_VOICE", "").strip(),
+        } if vm else None,
     }
 
 
@@ -157,7 +181,13 @@ def route_plausible(route, lat, lon):
     return via <= direct * 1.25 + 50
 
 
+def spell(text):
+    """SSML that makes Alexa read text letter by letter / digit by digit ("N38BL" -> "N 3 8 B L")."""
+    return f'<say-as interpret-as="characters">{xml_escape(text)}</say-as>'
+
+
 def describe(ac, agl, dist, brg):
+    """Return (title, display line, map url, SSML speech) for an aircraft."""
     callsign = (ac.get("flight") or "").strip()
     reg = (ac.get("r") or "").strip()
     hexid = ac.get("hex", "?")
@@ -167,25 +197,48 @@ def describe(ac, agl, dist, brg):
     # Full aircraft type name, e.g. "Embraer EMB-170 SE"; fall back to the ICAO code ("E170").
     info = adsbdb("aircraft", hexid.lstrip("~")) or {}
     full_type = " ".join(p for p in (info.get("manufacturer"), info.get("type")) if p)
-    actype = full_type or (ac.get("t") or "").strip() or "unknown type"
+    icao_type = (ac.get("t") or "").strip()
+    actype = full_type or icao_type or "unknown type"
+
+    route = adsbdb("callsign", callsign) if callsign and callsign != reg else None
+    route_ok = bool(route) and route_plausible(route, ac["lat"], ac["lon"])
+    alt = ac.get("alt_baro")
+    gs = ac.get("gs")
 
     parts = [actype]
-    alt = ac.get("alt_baro")
     if isinstance(alt, (int, float)):
         parts.append(f"{alt:,.0f} ft")
-    gs = ac.get("gs")
     if isinstance(gs, (int, float)):
         parts.append(f"{gs:.0f} kt")
-    route = adsbdb("callsign", callsign) if callsign and callsign != reg else None
-    if route and route_plausible(route, ac["lat"], ac["lon"]):
+    if route_ok:
         parts.append(f"{airport_label(route.get('origin'))} > {airport_label(route.get('destination'))}")
-    return title, " | ".join(parts), MAP_URL.format(hex=hexid)
+
+    # Speech: "British Airways 7NY, Boeing 777, 1500 feet, 131 knots, from London to New York."
+    airline = (route or {}).get("airline") or {}
+    prefix = airline.get("icao") or ""
+    if airline.get("name") and prefix and callsign.upper().startswith(prefix.upper()) and len(callsign) > len(prefix):
+        who = f"{xml_escape(airline['name'])} {spell(callsign[len(prefix):])}"
+    else:
+        who = spell(name)
+    model = (info.get("type") or "").split()
+    spoken_type = " ".join(p for p in (info.get("manufacturer"), model[0] if model else None) if p)
+    speech = [who, xml_escape(spoken_type or icao_type or "unknown aircraft")]
+    if isinstance(alt, (int, float)):
+        speech.append(f"{max(100, round(alt / 100) * 100)} feet")
+    if isinstance(gs, (int, float)):
+        speech.append(f"{gs:.0f} knots")
+    if route_ok:
+        def city(ap):
+            ap = ap or {}
+            return xml_escape((ap.get("municipality") or ap.get("name") or "unknown").replace("/", ", "))
+        speech.append(f"from {city(route.get('origin'))} to {city(route.get('destination'))}")
+
+    return title, " | ".join(parts), MAP_URL.format(hex=hexid), ", ".join(speech) + "."
 
 
 def send_pushover(cfg, title, message, url=None):
-    if not cfg["po_token"] or not cfg["po_user"]:
-        sys.exit("PUSHOVER_TOKEN and PUSHOVER_USER must be set to send notifications")
-    fields = {"token": cfg["po_token"], "user": cfg["po_user"], "title": title, "message": message}
+    po = cfg["pushover"]
+    fields = {"token": po["token"], "user": po["user"], "title": title, "message": message}
     if url:
         fields["url"] = url
         fields["url_title"] = "Open live map"
@@ -199,6 +252,110 @@ def send_pushover(cfg, title, message, url=None):
         raise RuntimeError(f"Pushover rejected the message ({e.code}): {detail}") from e
 
 
+class AlexaPaused(Exception):
+    """Voice Monkey is throttled or out of monthly quota; announcements are paused."""
+
+
+_vm_paused_until = 0.0  # epoch seconds
+
+
+def _parse_until(value, fallback_s):
+    """Turn an ISO timestamp from Voice Monkey into epoch seconds; fall back to now + fallback_s."""
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return time.time() + fallback_s
+
+
+def announce(cfg, speech):
+    """Have Alexa speak `speech` (SSML allowed) via Voice Monkey."""
+    global _vm_paused_until
+    if time.time() < _vm_paused_until:
+        raise AlexaPaused()
+    vm = cfg["voicemonkey"]
+    payload = {"token": vm["token"], "device": vm["devices"][0] if len(vm["devices"]) == 1 else vm["devices"],
+               "speech": speech}
+    if vm["voice"]:
+        payload["voice"] = vm["voice"]
+    req = urllib.request.Request(VOICEMONKEY_URL, data=json.dumps(payload).encode(),
+                                 headers={"User-Agent": USER_AGENT, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.load(resp)
+        if not (isinstance(data, dict) and data.get("success")):
+            raise RuntimeError(f"Voice Monkey didn't confirm the announcement: {data}")
+        return
+    except urllib.error.HTTPError as e:
+        status, raw = e.code, e.read().decode(errors="replace")
+        try:
+            body = json.loads(raw)
+        except json.JSONDecodeError:
+            body = {"error": raw.strip()}
+        code = str(body.get("error", "")) if isinstance(body, dict) else raw
+
+    if code == "MONTHLY_QUOTA_EXCEEDED":
+        _vm_paused_until = _parse_until(body.get("periodEnd"), 24 * 3600)
+        raise RuntimeError("Voice Monkey monthly quota used up; Alexa announcements paused until "
+                           f"{datetime.fromtimestamp(_vm_paused_until):%Y-%m-%d %H:%M}")
+    if code.startswith("THROTTLED"):
+        until = body.get("lockoutUntil") or code.partition(":")[2]
+        _vm_paused_until = _parse_until(until, 60)
+        raise RuntimeError("Voice Monkey is throttling requests; Alexa announcements paused until "
+                           f"{datetime.fromtimestamp(_vm_paused_until):%H:%M:%S}")
+    if code in ("INVALID_TOKEN", "UNAUTHORIZED", "USER_NOT_FOUND"):
+        raise ConfigError(f"Voice Monkey rejected the token ({code}). Check VOICEMONKEY_TOKEN "
+                          "against app.voicemonkey.io/tokens.")
+    if code in ("DEVICE_NOT_FOUND", "MISSING_DEVICE"):
+        raise ConfigError(f"Voice Monkey doesn't know that Speaker ({code}). Check VOICEMONKEY_DEVICE "
+                          "against your Speakers at app.voicemonkey.io.")
+    raise RuntimeError(f"Voice Monkey error ({status}): {code or raw}")
+
+
+class ConfigError(Exception):
+    """A notifier is misconfigured (bad token/device); it is disabled for the rest of the run."""
+
+
+def notifiers(cfg):
+    names = []
+    if cfg["pushover"]:
+        names.append("Pushover")
+    if cfg["voicemonkey"]:
+        names.append("Alexa")
+    return names
+
+
+def notify(cfg, title, message, url, speech):
+    """Send to every enabled notifier. Returns {name: OK | SKIPPED | FAILED}."""
+    results = {}
+    if cfg["pushover"]:
+        try:
+            send_pushover(cfg, title, message, url)
+            results["Pushover"] = OK
+        except (urllib.error.URLError, RuntimeError, TimeoutError, OSError) as e:
+            log(f"Pushover error: {e}")
+            results["Pushover"] = FAILED
+    if cfg["voicemonkey"]:
+        try:
+            announce(cfg, speech)
+            results["Alexa"] = OK
+        except AlexaPaused:
+            results["Alexa"] = SKIPPED
+        except ConfigError as e:
+            log(f"Alexa disabled: {e}")
+            cfg["voicemonkey"] = None
+            results["Alexa"] = FAILED
+            if not notifiers(cfg):
+                sys.exit("No working notifiers left; fix the settings above and restart.")
+        except (urllib.error.URLError, RuntimeError, TimeoutError, OSError) as e:
+            log(f"Alexa error: {e}")
+            results["Alexa"] = FAILED
+    return results
+
+
+def strip_ssml(speech):
+    return re.sub(r"<[^>]+>", "", speech)
+
+
 def poll_once(cfg, alerted, dry_run):
     now = time.time()
     for key in [k for k, t in alerted.items() if now - t > cfg["cooldown_s"]]:
@@ -209,37 +366,47 @@ def poll_once(cfg, alerted, dry_run):
     log(f"{len(aircraft)} aircraft in query area, {len(matches)} low and within {cfg['radius_nm']} nm")
     for ac, agl, dist, brg in sorted(matches, key=lambda m: m[2]):
         hexid = ac.get("hex", "")
-        title, message, url = describe(ac, agl, dist, brg)
         if hexid in alerted:
             continue
-        log(f"{'[dry-run] ' if dry_run else ''}{title} | {message.replace(chr(10), ' | ')}")
-        if not dry_run:
-            try:
-                send_pushover(cfg, title, message, url)
-            except (urllib.error.URLError, RuntimeError, TimeoutError) as e:
-                log(f"Pushover error: {e}")
-                continue  # not marked as alerted, so it retries next poll
+        title, message, url, speech = describe(ac, agl, dist, brg)
+        log(f"{'[dry-run] ' if dry_run else ''}{title} | {message}")
+        if dry_run:
+            log(f"    spoken: {strip_ssml(speech)}")
+        else:
+            results = notify(cfg, title, message, url, speech).values()
+            # Retry next poll only if nothing was delivered and something actually failed
+            # (a paused Alexa alone shouldn't queue up a backlog of announcements).
+            if OK not in results and FAILED in results:
+                continue
         alerted[hexid] = now
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--dry-run", action="store_true", help="print matches; don't send notifications")
+    ap.add_argument("--dry-run", action="store_true", help="print matches; don't send anything")
     ap.add_argument("--once", action="store_true", help="poll once and exit")
-    ap.add_argument("--test-push", action="store_true", help="send a test notification and exit")
+    ap.add_argument("--test", "--test-push", dest="test", action="store_true",
+                    help="send a test alert to every enabled notifier and exit")
     ap.add_argument("--env", type=Path, default=Path(__file__).with_name(".env"), help="path to .env file")
     args = ap.parse_args()
 
     load_dotenv(args.env)
     cfg = load_config()
+    enabled = notifiers(cfg)
+    if not enabled and not args.dry_run:
+        sys.exit("No notifiers configured. Set PUSHOVER_TOKEN + PUSHOVER_USER (phone) and/or "
+                 "VOICEMONKEY_TOKEN + VOICEMONKEY_DEVICE (Alexa) in .env, or use --dry-run.")
 
-    if args.test_push:
-        send_pushover(cfg, "✈ planealert test", "Notifications are working.")
-        log("Test notification sent")
-        return
+    if args.test:
+        results = notify(cfg, "✈ planealert test", "Notifications are working.", None,
+                         "Plane alert test. Announcements are working.")
+        for name, result in results.items():
+            log(f"{name}: {'test sent' if result == OK else result}")
+        sys.exit(0 if all(r == OK for r in results.values()) else 1)
 
     log(f"Watching {cfg['radius_nm']} nm around {cfg['lat']}, {cfg['lon']} for aircraft "
-        f"below {cfg['max_agl_ft']:.0f} ft AGL (poll every {cfg['poll_s']:.0f}s)")
+        f"below {cfg['max_agl_ft']:.0f} ft AGL (poll every {cfg['poll_s']:.0f}s); "
+        f"notifiers: {', '.join(enabled) or 'none (dry run)'}")
     alerted = {}
     backoff = cfg["poll_s"]
     while True:
