@@ -37,7 +37,7 @@ ADSBLOL_DAILY = {False: 500, True: 1000}  # requests/day per IP: without / with 
 PUSHOVER_URL = "https://api.pushover.net/1/messages.json"
 VOICEMONKEY_URL = "https://api-v3.voicemonkey.io/announce"
 ADSBDB_URL = "https://api.adsbdb.com/v0/{kind}/{key}"
-USER_AGENT = "aircraftalert/1.0"
+USER_AGENT = "aircraft-alert/1.0"
 DEFAULT_ALERT_LOG = "alerts.jsonl"
 
 OK, SKIPPED, FAILED = "ok", "skipped", "failed"
@@ -540,7 +540,7 @@ def main():
                  "VOICEMONKEY_TOKEN + VOICEMONKEY_DEVICE (Alexa) in .env, or use --dry-run.")
 
     if args.test:
-        results = notify(cfg, "✈ aircraftalert test", "Notifications are working.", None,
+        results = notify(cfg, "✈ aircraft-alert test", "Notifications are working.", None,
                          "Aircraft alert test. Announcements are working.")
         for name, result in results.items():
             log(f"{name}: {'test sent' if result == OK else result}")

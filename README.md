@@ -1,13 +1,13 @@
-# aircraftalert
+# aircraft-alert
 
 Alerts you when a low-flying aircraft passes near you, as a Pushover notification on your phone, an Alexa announcement, or both. Live positions come from the free [adsb.fi](https://adsb.fi) open data API by default (adsb.lol is optional). This is the same kind of crowdsourced ADS-B data Flightradar24 uses. It needs only Python 3.9+ and no packages.
 
 ## Setup
-1. `cp aircraftalert.example.env .env`, then fill in your lat/lon and ground elevation (feet).
+1. `cp aircraft-alert.example.env .env`, then fill in your lat/lon and ground elevation (feet).
 2. Set up one or both notifiers (below). Each is on when its settings in `.env` are filled in.
-3. `python3 aircraftalert.py --test`: sends a test to each enabled notifier and reports the result.
-4. `python3 aircraftalert.py --dry-run`: shows what would trigger an alert, and what Alexa would say, without sending anything. Adjust `RADIUS_NM` / `MAX_AGL_FT`.
-5. `python3 aircraftalert.py`: start alerting.
+3. `python3 aircraft-alert.py --test`: sends a test to each enabled notifier and reports the result.
+4. `python3 aircraft-alert.py --dry-run`: shows what would trigger an alert, and what Alexa would say, without sending anything. Adjust `RADIUS_NM` / `MAX_AGL_FT`.
+5. `python3 aircraft-alert.py`: start alerting.
 
 ### Pushover (phone)
 On pushover.net, copy your **User Key** and create an application to get an **API Token**. Put them in `PUSHOVER_USER` / `PUSHOVER_TOKEN` and install the Pushover app on your phone.
@@ -75,21 +75,21 @@ jq -r '.type_code // "unknown"' alerts.jsonl | sort | uniq -c | sort -rn
 
 Quick option (also works in WSL):
 ```sh
-nohup python3 /path/to/aircraftalert.py > ~/aircraftalert.log 2>&1 &
+nohup python3 /path/to/aircraft-alert.py > ~/aircraft-alert.log 2>&1 &
 ```
 
-systemd user service (`~/.config/systemd/user/aircraftalert.service`):
+systemd user service (`~/.config/systemd/user/aircraft-alert.service`):
 ```ini
 [Unit]
 Description=Low-flying aircraft alerts
 After=network-online.target
 
 [Service]
-ExecStart=/usr/bin/python3 /path/to/aircraftalert.py
+ExecStart=/usr/bin/python3 /path/to/aircraft-alert.py
 Restart=always
 RestartSec=30
 
 [Install]
 WantedBy=default.target
 ```
-Then `systemctl --user enable --now aircraftalert` and `loginctl enable-linger $USER` so it keeps running after logout.
+Then `systemctl --user enable --now aircraft-alert` and `loginctl enable-linger $USER` so it keeps running after logout.
