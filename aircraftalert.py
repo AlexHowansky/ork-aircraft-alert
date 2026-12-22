@@ -38,6 +38,7 @@ PUSHOVER_URL = "https://api.pushover.net/1/messages.json"
 VOICEMONKEY_URL = "https://api-v3.voicemonkey.io/announce"
 ADSBDB_URL = "https://api.adsbdb.com/v0/{kind}/{key}"
 USER_AGENT = "aircraftalert/1.0"
+DEFAULT_ALERT_LOG = "alerts.jsonl"
 
 OK, SKIPPED, FAILED = "ok", "skipped", "failed"
 
@@ -90,6 +91,8 @@ def load_config():
 
     pushover = pair("PUSHOVER_TOKEN", "PUSHOVER_USER")
     vm = pair("VOICEMONKEY_TOKEN", "VOICEMONKEY_DEVICE")
+    # Unset -> default file; set but blank -> no alert log. Relative paths are next to this script.
+    alert_log = os.environ.get("ALERT_LOG", DEFAULT_ALERT_LOG).strip()
     return {
         "lat": num("HOME_LAT"),
         "lon": num("HOME_LON"),
@@ -99,6 +102,7 @@ def load_config():
         "poll_s": num("POLL_SECONDS", 15.0),
         "cooldown_s": num("COOLDOWN_MIN", 30.0) * 60,
         "quiet": quiet,
+        "alert_log": Path(__file__).resolve().parent / Path(alert_log).expanduser() if alert_log else None,
         "source": SOURCES[source],
         "source_id": source,
         "adsblol_key": os.environ.get("ADSBLOL_API_KEY", "").strip(),
@@ -259,6 +263,13 @@ def airport_label(airport):
     return f"[{code}] {place}" if place else f"[{code}]"
 
 
+def airport_record(airport):
+    """Airport fields for the alert log."""
+    airport = airport or {}
+    return {"iata": airport.get("iata_code") or None, "icao": airport.get("icao_code") or None,
+            "name": airport.get("name") or None, "city": airport.get("municipality") or None}
+
+
 def route_plausible(route, lat, lon):
     """Reject stale/wrong routes: the plane should be roughly on the way from origin to destination."""
     try:
@@ -277,7 +288,7 @@ def spell(text):
 
 
 def describe(ac, agl, dist, brg, map_url=SOURCES["adsbfi"]["map"]):
-    """Return (title, display line, map url, SSML speech) for an aircraft."""
+    """Return (title, display line, map url, SSML speech, alert log fields) for an aircraft."""
     callsign = (ac.get("flight") or "").strip()
     reg = (ac.get("r") or "").strip()
     hexid = ac.get("hex", "?")
@@ -323,7 +334,31 @@ def describe(ac, agl, dist, brg, map_url=SOURCES["adsbfi"]["map"]):
             return xml_escape((ap.get("municipality") or ap.get("name") or "unknown").replace("/", ", "))
         speech.append(f"from {city(route.get('origin'))} to {city(route.get('destination'))}")
 
-    return title, " | ".join(parts), map_url.format(hex=hexid), "Aircraft alert. " + ", ".join(speech) + "."
+    url = map_url.format(hex=hexid)
+    record = {
+        "hex": hexid,
+        "callsign": callsign or None,
+        "registration": reg or info.get("registration") or None,
+        "type_code": icao_type or info.get("icao_type") or None,
+        "manufacturer": info.get("manufacturer") or None,
+        "model": info.get("type") or None,
+        "owner": info.get("registered_owner") or None,
+        "airline": airline.get("name") or None,
+        "origin": airport_record(route.get("origin")) if route_ok else None,
+        "destination": airport_record(route.get("destination")) if route_ok else None,
+        "lat": ac["lat"],
+        "lon": ac["lon"],
+        "alt_baro_ft": alt,
+        "agl_ft": round(agl),
+        "ground_speed_kt": gs,
+        "track_deg": ac.get("track"),
+        "vertical_rate_fpm": ac.get("baro_rate"),
+        "squawk": ac.get("squawk"),
+        "distance_nm": round(dist, 2),
+        "bearing_deg": round(brg) % 360,
+        "url": url,
+    }
+    return title, " | ".join(parts), url, "Aircraft alert. " + ", ".join(speech) + ".", record
 
 
 def send_pushover(cfg, title, message, url=None):
@@ -446,6 +481,22 @@ def strip_ssml(speech):
     return re.sub(r"<[^>]+>", "", speech)
 
 
+def write_alert_log(cfg, when, record, results):
+    """Append one alert to the alert log as a line of JSON.
+
+    A write failure is only reported: it must not stop alerting or cause a repeat alert.
+    """
+    if not cfg["alert_log"]:
+        return
+    entry = {"time": datetime.fromtimestamp(when).astimezone().isoformat(timespec="seconds"),
+             **record, "source": cfg["source_id"], "notifications": results}
+    try:
+        with open(cfg["alert_log"], "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError as e:
+        log(f"Couldn't write alert log: {e}")
+
+
 def poll_once(cfg, alerted, dry_run):
     now = time.time()
     for key in [k for k, t in alerted.items() if now - t > cfg["cooldown_s"]]:
@@ -458,16 +509,17 @@ def poll_once(cfg, alerted, dry_run):
         hexid = ac.get("hex", "")
         if hexid in alerted:
             continue
-        title, message, url, speech = describe(ac, agl, dist, brg, cfg["source"]["map"])
+        title, message, url, speech, record = describe(ac, agl, dist, brg, cfg["source"]["map"])
         log(f"{'[dry-run] ' if dry_run else ''}{title} | {message}")
         if dry_run:
             log(f"    spoken: {strip_ssml(speech)}")
         else:
-            results = notify(cfg, title, message, url, speech).values()
+            results = notify(cfg, title, message, url, speech)
             # Retry next poll only if nothing was delivered and something actually failed
             # (a paused Alexa alone shouldn't queue up a backlog of announcements).
-            if OK not in results and FAILED in results:
+            if OK not in results.values() and FAILED in results.values():
                 continue
+            write_alert_log(cfg, time.time(), record, results)
         alerted[hexid] = now
 
 
@@ -508,6 +560,8 @@ def main():
         f"notifiers: {', '.join(enabled) or 'none (dry run)'}")
     if cfg["quiet"]:
         log(f"Quiet hours: {fmt_quiet(cfg)} local time (no polling or alerts)")
+    if cfg["alert_log"] and not args.dry_run:
+        log(f"Alert log: {cfg['alert_log']}")
     alerted = {}
     backoff = cfg["poll_s"]
     while True:

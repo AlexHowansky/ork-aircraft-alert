@@ -47,6 +47,30 @@ adsb.fi data is for personal, non-commercial use. Credit: [adsb.fi](https://adsb
 - `QUIET_HOURS=22:00-10:00` (local time, may cross midnight) stops polling and alerts during those hours.
 - Near an airport, aircraft on approach will alert constantly. Shrink the radius or lower the ceiling.
 
+## Alert log
+Every alert is appended to `alerts.jsonl`, next to the script, as one JSON object per line ([JSON Lines](https://jsonlines.org)). Set `ALERT_LOG` in `.env` to use another path, or set it to nothing (`ALERT_LOG=`) to turn the log off. `--dry-run` and `--test` don't write to it. The file is never trimmed.
+
+| Field | Meaning |
+|---|---|
+| `time` | When the alert was sent, local time with UTC offset (ISO 8601) |
+| `hex`, `callsign`, `registration` | Aircraft identity |
+| `type_code`, `manufacturer`, `model`, `owner` | Aircraft details |
+| `airline` | Airline name, looked up from the callsign |
+| `origin`, `destination` | Objects with `iata`, `icao`, `name`, `city` |
+| `lat`, `lon`, `alt_baro_ft`, `agl_ft` | Position; `agl_ft` is height above `HOME_ELEV_FT` |
+| `ground_speed_kt`, `track_deg`, `vertical_rate_fpm`, `squawk` | Flight data |
+| `distance_nm`, `bearing_deg` | Distance and direction from you |
+| `url` | Live map link |
+| `source` | `adsbfi` or `adsblol` |
+| `notifications` | Result per notifier, e.g. `{"Pushover": "ok", "Alexa": "skipped"}` (`skipped` = Alexa was paused) |
+
+Unknown values are `null`. An alert that no notifier could deliver is retried on the next poll, and is logged once it goes through.
+
+For example, to count alerts by aircraft type:
+```sh
+jq -r '.type_code // "unknown"' alerts.jsonl | sort | uniq -c | sort -rn
+```
+
 ## Run continuously
 
 Quick option (also works in WSL):
