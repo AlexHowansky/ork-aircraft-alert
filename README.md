@@ -26,7 +26,7 @@ Alexa says e.g. *"British Airways 7NY, Boeing 777, 1500 feet, 131 knots, from Lo
 
 **Quota:** the free Voice Monkey plan allows 200 announcements a month (each Echo counts once per alert). Near a busy airport the defaults can use that up in a day. Tighten `RADIUS_NM` / `MAX_AGL_FT`, raise `COOLDOWN_MIN`, or use the paid Hobby plan. When the quota runs out, Alexa pauses until it resets, and Pushover keeps working.
 
-The aircraft type and route come from adsbdb.com. When a type or route is unknown, or the route doesn't match where the plane actually is, that part falls back or is left out.
+The aircraft type and route come from adsbdb.com. If it doesn't know the aircraft, the type falls back to the description in the adsb.fi feed (adsb.lol doesn't provide one), then to the ICAO type code (e.g. `H60`). When a type or route is unknown, or the route doesn't match where the plane actually is, that part falls back or is left out.
 
 ## Data sources and polling
 Set `DATA_SOURCE` in `.env`:

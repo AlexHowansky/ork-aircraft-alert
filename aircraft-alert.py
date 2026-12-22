@@ -295,11 +295,13 @@ def describe(ac, agl, dist, brg, map_url=SOURCES["adsbfi"]["map"]):
     name = callsign or reg or hexid.upper()
     title = f"✈ {name}"
 
-    # Full aircraft type name, e.g. "Embraer EMB-170 SE"; fall back to the ICAO code ("E170").
+    # Full aircraft type name, e.g. "Embraer EMB-170 SE"; fall back to the live feed's
+    # description (adsb.fi only), then the ICAO code ("E170").
     info = adsbdb("aircraft", hexid.lstrip("~")) or {}
     full_type = " ".join(p for p in (info.get("manufacturer"), info.get("type")) if p)
     icao_type = (ac.get("t") or "").strip()
-    actype = full_type or icao_type or "unknown type"
+    desc = (ac.get("desc") or "").strip()
+    actype = full_type or desc or icao_type or "unknown type"
 
     route = adsbdb("callsign", callsign) if callsign and callsign != reg else None
     route_ok = bool(route) and route_plausible(route, ac["lat"], ac["lon"])
@@ -323,7 +325,7 @@ def describe(ac, agl, dist, brg, map_url=SOURCES["adsbfi"]["map"]):
         who = spell(name)
     model = (info.get("type") or "").split()
     spoken_type = " ".join(p for p in (info.get("manufacturer"), model[0] if model else None) if p)
-    speech = [who, xml_escape(spoken_type or icao_type or "unknown aircraft")]
+    speech = [who, xml_escape(spoken_type or desc or icao_type or "unknown aircraft")]
     if isinstance(alt, (int, float)):
         speech.append(f"{max(100, round(alt / 100) * 100)} feet")
     if isinstance(gs, (int, float)):
